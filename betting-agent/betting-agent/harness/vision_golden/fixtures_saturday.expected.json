@@ -1,0 +1,21 @@
+{
+  "kind": "fixtures",
+  "fixtures": [
+    {
+      "home": "Brighton",
+      "away": "Wolves"
+    },
+    {
+      "home": "Brentford",
+      "away": "Bournemouth"
+    },
+    {
+      "home": "Man City",
+      "away": "Tottenham"
+    },
+    {
+      "home": "Aston Villa",
+      "away": "West Ham"
+    }
+  ]
+}

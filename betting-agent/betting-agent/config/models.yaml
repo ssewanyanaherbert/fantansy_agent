@@ -1,0 +1,106 @@
+# =============================================================================
+# MODEL REGISTRY  —  one place to change which open model does which job
+# =============================================================================
+# Every model is served behind ONE OpenAI-compatible endpoint (NVIDIA Dynamo
+# frontend, KV-aware router). The agent never talks to a worker directly, so
+# you can scale replicas, swap engines (SGLang / TRT-LLM / vLLM) or move a
+# model to a hosted provider without touching agent code.
+#
+# endpoint:
+#   local  -> self-hosted behind the Dynamo frontend (INFERENCE_BASE_URL)
+#   remote -> any OpenAI-compatible provider (REMOTE_BASE_URL / REMOTE_API_KEY)
+#
+# Sizes are from public model cards / write-ups (Oct 2026). Memory figures are
+# ESTIMATES for weights only — leave 20-30% extra for KV cache + activations.
+# remote_model_id is the name a hosted provider uses for the same weights.
+# modalities: the router never sends an image to a text-only model.
+# reasoning_params are passed through as extra_body; key names differ per
+# model chat template — confirm against each model card before production.
+# =============================================================================
+
+models:
+
+  deepseek-v4-flash:
+    hf_id: deepseek-ai/DeepSeek-V4-Flash
+    modalities: [text]
+    remote_model_id: deepseek/deepseek-v4-flash        # provider's id (OpenRouter-style) — check your provider
+    endpoint: local
+    total_params: 284B
+    active_params: 13B
+    shipped_precision: "FP4 (MoE experts) + FP8 (rest)"   # already quantised
+    quantization: native            # do NOT re-quantise a FP4/FP8 checkpoint
+    kv_cache_dtype: fp8_e4m3
+    weights_gb_estimate: 160
+    suggested_gpus: "2x H200 or 4x H100-80GB (TP=4)"
+    context_window: 1000000
+    reasoning_params:               # three modes: non-think / high / max
+      max:  {chat_template_kwargs: {thinking: true, reasoning_effort: max}}
+      none: {chat_template_kwargs: {thinking: false}}
+
+  glm-5.3:
+    hf_id: zai-org/GLM-5.3
+    modalities: [text]
+    remote_model_id: z-ai/glm-5.3        # provider's id (OpenRouter-style) — check your provider
+    endpoint: local
+    total_params: 753B
+    active_params: ~40B
+    shipped_precision: FP8
+    quantization: fp8               # option: int4 (AWQ/GPTQ) -> ~372 GB, halves GPUs, some quality loss
+    kv_cache_dtype: fp8_e4m3
+    weights_gb_estimate: 744
+    suggested_gpus: "8x H200 (TP=8) for FP8 | 4x H200 or 8x H100 for INT4"
+    context_window: 1000000
+    licence_note: "custom glm-5.3 licence — legal review before commercial use"
+    reasoning_params:
+      max:  {chat_template_kwargs: {enable_thinking: true, reasoning_effort: max}}
+      none: {chat_template_kwargs: {enable_thinking: false}}
+
+  minimax-m3:
+    hf_id: MiniMaxAI/MiniMax-M3
+    modalities: [text, image, video]
+    remote_model_id: minimax/minimax-m3        # provider's id (OpenRouter-style) — check your provider
+    endpoint: local
+    total_params: 428B
+    active_params: 23B
+    shipped_precision: "check model card"
+    quantization: fp8               # option: nvfp4 on Blackwell, awq-int4 on Hopper
+    kv_cache_dtype: fp8_e4m3
+    weights_gb_estimate: 430
+    suggested_gpus: "4x H200 or 8x H100 (FP8) | 2-4x H200 (INT4)"
+    context_window: 1000000
+    licence_note: "earlier MiniMax weights had commercial restrictions — check M3 licence"
+    reasoning_params:
+      max:  {chat_template_kwargs: {reasoning_effort: max}}
+      none: {chat_template_kwargs: {reasoning_effort: low}}
+
+  kimi-k3:
+    hf_id: moonshotai/Kimi-K3
+    modalities: [text, image]
+    remote_model_id: moonshotai/kimi-k3        # provider's id (OpenRouter-style) — check your provider
+    endpoint: remote                # 2.8T params / ~1.4 TB in MXFP4: multi-node or 8x B300 class
+    total_params: 2.8T
+    active_params: "16 of 896 experts"
+    shipped_precision: MXFP4        # quantisation-aware 4-bit is the intended deploy path
+    quantization: native
+    kv_cache_dtype: fp8_e4m3
+    weights_gb_estimate: 1400
+    suggested_gpus: "8x B300 (single node) or 2 nodes of 8x H200"
+    context_window: 1000000
+    licence_note: "Kimi K3 licence — large Model-as-a-Service use needs a separate agreement"
+    reasoning_params:
+      max:  {chat_template_kwargs: {thinking: true}}
+      none: {chat_template_kwargs: {thinking: false}}
+
+# -----------------------------------------------------------------------------
+# ROLES — the model router picks by role, then falls back down the list.
+# Rule: the CRITIC is always a different model family from the WRITER, so the
+# agent never grades its own homework.
+# -----------------------------------------------------------------------------
+roles:
+  intent:     {models: [deepseek-v4-flash, minimax-m3], effort: none, max_tokens: 400,  temperature: 0.0}
+  writer:     {models: [deepseek-v4-flash, minimax-m3], effort: max,  max_tokens: 1200, temperature: 0.3}
+  critic:     {models: [glm-5.3, minimax-m3],           effort: max,  max_tokens: 800,  temperature: 0.0}
+  fantasy:    {models: [minimax-m3, deepseek-v4-flash], effort: max,  max_tokens: 1500, temperature: 0.3}
+  escalation: {models: [kimi-k3, glm-5.3],              effort: max,  max_tokens: 2000, temperature: 0.2}
+  # vision only TRANSCRIBES images into a strict schema; it never predicts.
+  vision:     {models: [minimax-m3, kimi-k3],           effort: none, max_tokens: 1500, temperature: 0.0}

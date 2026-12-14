@@ -1,0 +1,28 @@
+{
+  "kind": "betslip",
+  "stake": 10.0,
+  "selections": [
+    {
+      "home": "Arsenal",
+      "away": "Chelsea",
+      "market": "1x2",
+      "side": "home",
+      "odds": 2.1
+    },
+    {
+      "home": "Liverpool",
+      "away": "Everton",
+      "market": "over_under",
+      "line": 2.5,
+      "side": "over",
+      "odds": 1.65
+    },
+    {
+      "home": "Newcastle",
+      "away": "Fulham",
+      "market": "btts",
+      "side": "yes",
+      "odds": 2.1
+    }
+  ]
+}

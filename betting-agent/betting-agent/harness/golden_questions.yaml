@@ -1,0 +1,27 @@
+# Golden set for the intent agent. Add every real question that was parsed
+# wrongly in production (from data/traces.jsonl) — that is how the harness
+# gets stronger over time.
+- q: "Arsenal vs Chelsea who will win?"
+  expect: {task: match_prediction, home: Arsenal, away: Chelsea, markets: ["1x2"]}
+- q: "over 2.5 goals in Liverpool v Man Utd?"
+  expect: {task: match_prediction, home: Liverpool, away: Man United, markets: ["over_under:2.5"]}
+- q: "How many corners between Spurs and West Ham"
+  expect: {task: match_prediction, home: Tottenham, away: West Ham, markets: ["corners_over_under:9.5"]}
+- q: "Man City vs Newcastle under 10.5 corners"
+  expect: {task: match_prediction, home: Man City, away: Newcastle, markets: ["corners_over_under:10.5"]}
+- q: "both teams to score Everton - Brighton"
+  expect: {task: match_prediction, home: Everton, away: Brighton, markets: ["btts"]}
+- q: "correct score prediction Barcelona vs Real Madrid"
+  expect: {task: match_prediction, home: Barcelona, away: Real Madrid, markets: ["correct_score"]}
+- q: "head to head Aston Villa vs Wolves"
+  expect: {task: h2h_info, home: Aston Villa, away: Wolves}
+- q: "Arsenal vs Chelsea"
+  expect: {task: match_prediction, home: Arsenal, away: Chelsea, markets: ["1x2", "over_under:2.5", "btts"]}
+- q: "pick my fantasy team for gameweek 8 with 100m"
+  expect: {task: fantasy, gameweek: 8, budget: 100.0}
+- q: "best FPL squad GW12"
+  expect: {task: fantasy, gameweek: 12}
+- q: "is a draw likely in KCCA vs Vipers?"
+  expect: {task: match_prediction, home: KCCA, away: Vipers, markets: ["1x2"]}
+- q: "what should I bet on today?"
+  expect: {task: general}

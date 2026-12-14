@@ -1,0 +1,13 @@
+.env
+hf-cache/
+data/*.jsonl
+data/*.json
+__pycache__/
+.pytest_cache/
+.env.*
+data/
+hf-cache/
+.venv/
+*.pyc
+.pytest_cache/
+*.log

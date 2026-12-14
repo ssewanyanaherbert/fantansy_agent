@@ -1,0 +1,46 @@
+# =============================================================================
+# SCRAPER SITES — fallback source only.
+# =============================================================================
+# READ FIRST: Flashscore's and LiveScore's terms of use restrict automated
+# collection, and both pages are JavaScript-rendered and change markup often.
+# Before enabling (SCRAPER_ENABLED=true) get permission or a data licence, or
+# keep this to personal research. For a commercial betting product, use a
+# licensed feed (API-Football, Sportmonks, Opta/Stats Perform) as the source
+# of record — that is also what a gambling regulator will expect you to show.
+#
+# Selectors below are the last known class names; inspect the live page and
+# update them when the parser returns zero rows (the harness test
+# tests/test_scraper_parse.py tells you when that happens).
+# =============================================================================
+
+flashscore:
+  base_url: https://www.flashscore.com
+  h2h_suffix: "#/h2h/overall"
+  wait_for: ".h2h__section"
+  selectors:
+    row: ".h2h__section:first-of-type .h2h__row"
+    date: ".h2h__date"
+    home: ".h2h__homeParticipant"
+    away: ".h2h__awayParticipant"
+    result: ".h2h__result span"
+    competition: ".h2h__event"
+  date_format: "%d.%m.%y"
+
+livescore:
+  base_url: https://www.livescore.com
+  h2h_suffix: "/h2h/"
+  wait_for: "[data-testid*='h2h']"
+  selectors:                       # placeholders — verify on the live page
+    row: "[data-testid*='h2h'] [data-testid*='match-row']"
+    date: "[data-testid*='date']"
+    home: "[data-testid*='home-team']"
+    away: "[data-testid*='away-team']"
+    result: "[data-testid*='score'] span"
+    competition: "[data-testid*='competition']"
+  date_format: "%d/%m/%Y"
+
+# Team -> match page lookup is not automated (search pages are the most
+# fragile part). Add the upcoming match URL per fixture, or pass match_url to
+# the /h2h endpoint from your fixtures job.
+match_urls: {}
+#  "Arsenal|Chelsea": "https://www.flashscore.com/match/football/XXXXXXXX/"

@@ -1,0 +1,218 @@
+# =============================================================================
+# Football prediction agent — Docker Compose
+# =============================================================================
+#   docker compose up -d                              # core stack, LLM_MODE=mock (no GPU)
+#   docker compose --profile jobs run --rm ingest     # load match history into Postgres
+#   docker compose --profile jobs run --rm evals      # harness gates
+#   docker compose --profile scraper up -d            # optional scraper fallback
+#
+#   GPU (NVIDIA Dynamo, KV-aware routing) — pick the models your GPUs can hold:
+#   docker compose --profile deepseek up -d           # DeepSeek-V4-Flash, 1 replica
+#   docker compose --profile deepseek-2x up -d        # 2 replicas -> KV-aware routing pays off
+#   docker compose --profile glm up -d                # GLM-5.3 (8x H200 FP8)
+#   docker compose --profile minimax up -d            # MiniMax-M3
+#   docker compose --profile kimi up -d               # Kimi K3 (8x B300-class only)
+#   then set LLM_MODE=local or hybrid in .env and `docker compose up -d api`
+#
+#   API is published on host port 8081 (8080 is used by the rtv-survey Airflow
+#   apiserver). Inside the container the app still listens on 8080.
+# =============================================================================
+
+x-dynamo-env: &dynamo-env
+  ETCD_ENDPOINTS: http://etcd:2379
+  NATS_SERVER: nats://nats:4222
+  HF_TOKEN: ${HF_TOKEN:-}
+  HF_HOME: /hf
+
+x-dynamo-worker: &dynamo-worker
+  image: nvcr.io/nvidia/ai-dynamo/${DYNAMO_ENGINE:-sglang}-runtime:${DYNAMO_VERSION:-1.1.1}
+  depends_on: [etcd, nats, dynamo-frontend]
+  ipc: host
+  shm_size: 32g
+  ulimits:
+    memlock: -1
+    stack: 67108864
+  volumes: ["${HF_CACHE:-./hf-cache}:/hf"]
+  restart: unless-stopped
+  deploy:
+    resources:
+      reservations:
+        devices:
+          - driver: nvidia
+            count: all
+            capabilities: [gpu]
+
+services:
+  # --------------------------------------------------------------- agent API
+  api:
+    build: .
+    env_file: [.env]
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      POSTGRES_DSN: postgresql://bet:bet@postgres:5432/betting
+      QDRANT_URL: http://qdrant:6333
+      SCRAPER_URL: http://scraper:8100
+      TRACE_FILE: /app/data/traces.jsonl
+    ports: ["8081:8080"]   # host:container — host 8080 is taken by Airflow
+    volumes: ["./data:/app/data", "./config:/app/config:ro"]
+    depends_on:
+      redis:
+        condition: service_started
+      qdrant:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      # runs inside the container, so it uses the internal port 8080
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--maxmemory", "512mb", "--maxmemory-policy", "allkeys-lru", "--save", ""]
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: bet
+      POSTGRES_PASSWORD: bet
+      POSTGRES_DB: betting
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bet -d betting"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+
+  qdrant:
+    image: qdrant/qdrant:${QDRANT_VERSION:-latest}
+    volumes: ["qdrant:/qdrant/storage"]
+    restart: unless-stopped
+
+  # --------------------------------------------------------------- jobs (one-shot)
+  ingest:
+    build: .
+    profiles: [jobs]
+    env_file: [.env]
+    environment:
+      POSTGRES_DSN: postgresql://bet:bet@postgres:5432/betting
+    volumes: ["./data:/app/data"]
+    command: ["python", "-m", "app.jobs.ingest_history"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  evals:
+    build: .
+    profiles: [jobs]
+    env_file: [.env]
+    environment:
+      TRACE_FILE: /app/data/eval_traces.jsonl
+    volumes: ["./data:/app/data"]
+    command: ["sh", "-c", "pytest -q tests && python -m harness.run_evals"]
+
+  # --------------------------------------------------------------- scraper (fallback)
+  scraper:
+    build:
+      context: .
+      dockerfile: scraper_service/Dockerfile
+    profiles: [scraper]
+    environment:
+      SCRAPER_USER_AGENT: ${SCRAPER_USER_AGENT:-betting-agent-research/0.1}
+      SCRAPER_MIN_DELAY_S: "4"
+    shm_size: 1g
+    restart: unless-stopped
+
+  # --------------------------------------------------------------- NVIDIA Dynamo control plane
+  etcd:
+    image: quay.io/coreos/etcd:v3.5.17
+    profiles: [deepseek, deepseek-2x, glm, minimax, kimi]
+    command: ["etcd", "--advertise-client-urls", "http://etcd:2379", "--listen-client-urls", "http://0.0.0.0:2379", "--data-dir", "/etcd-data"]
+    restart: unless-stopped
+
+  nats:
+    image: nats:2.10
+    profiles: [deepseek, deepseek-2x, glm, minimax, kimi]
+    command: ["-js", "--trace=false"]   # JetStream carries KV-cache events to the router
+    restart: unless-stopped
+
+  dynamo-frontend:
+    # One OpenAI-compatible endpoint for every model; --router-mode kv sends each
+    # request to the replica holding the longest cached prefix of its prompt.
+    image: nvcr.io/nvidia/ai-dynamo/${DYNAMO_ENGINE:-sglang}-runtime:${DYNAMO_VERSION:-1.1.1}
+    profiles: [deepseek, deepseek-2x, glm, minimax, kimi]
+    environment: *dynamo-env
+    command: ["python3", "-m", "dynamo.frontend", "--http-port", "8000", "--router-mode", "kv"]
+    ports: ["8000:8000"]
+    depends_on: [etcd, nats]
+    restart: unless-stopped
+
+  # --------------------------------------------------------------- model workers
+  worker-deepseek:
+    <<: *dynamo-worker
+    profiles: [deepseek, deepseek-2x]
+    environment:
+      <<: *dynamo-env
+      CUDA_VISIBLE_DEVICES: "${DEEPSEEK_GPUS:-0,1,2,3}"
+    command: >
+      sh -c "python3 -m dynamo.${DYNAMO_ENGINE:-sglang}
+      --model-path deepseek-ai/DeepSeek-V4-Flash --served-model-name deepseek-v4-flash
+      --tp ${DEEPSEEK_TP:-4} --kv-cache-dtype fp8_e4m3 --trust-remote-code ${WORKER_EXTRA_ARGS:-}"
+
+  worker-deepseek-b:   # second replica, same served name
+    <<: *dynamo-worker
+    profiles: [deepseek-2x]
+    environment:
+      <<: *dynamo-env
+      CUDA_VISIBLE_DEVICES: "${DEEPSEEK_B_GPUS:-4,5,6,7}"
+    command: >
+      sh -c "python3 -m dynamo.${DYNAMO_ENGINE:-sglang}
+      --model-path deepseek-ai/DeepSeek-V4-Flash --served-model-name deepseek-v4-flash
+      --tp ${DEEPSEEK_TP:-4} --kv-cache-dtype fp8_e4m3 --trust-remote-code ${WORKER_EXTRA_ARGS:-}"
+
+  worker-glm:
+    <<: *dynamo-worker
+    profiles: [glm]
+    environment:
+      <<: *dynamo-env
+      CUDA_VISIBLE_DEVICES: "${GLM_GPUS:-0,1,2,3,4,5,6,7}"
+    command: >
+      sh -c "python3 -m dynamo.${DYNAMO_ENGINE:-sglang}
+      --model-path ${GLM_MODEL_PATH:-zai-org/GLM-5.3} --served-model-name glm-5.3
+      --tp ${GLM_TP:-8} --kv-cache-dtype fp8_e4m3 --trust-remote-code ${WORKER_EXTRA_ARGS:-}"
+
+  worker-minimax:
+    <<: *dynamo-worker
+    profiles: [minimax]
+    environment:
+      <<: *dynamo-env
+      CUDA_VISIBLE_DEVICES: "${MINIMAX_GPUS:-0,1,2,3}"
+    command: >
+      sh -c "python3 -m dynamo.${DYNAMO_ENGINE:-sglang}
+      --model-path ${MINIMAX_MODEL_PATH:-MiniMaxAI/MiniMax-M3} --served-model-name minimax-m3
+      --tp ${MINIMAX_TP:-4} --kv-cache-dtype fp8_e4m3 --trust-remote-code ${WORKER_EXTRA_ARGS:-}"
+
+  worker-kimi:
+    # ~1.4 TB of MXFP4 weights: needs a single node with >1.6 TB of GPU memory
+    # (8x B300 class). On smaller hardware keep endpoint: remote in models.yaml
+    # or run multi-node on Kubernetes with the Dynamo operator.
+    <<: *dynamo-worker
+    profiles: [kimi]
+    environment:
+      <<: *dynamo-env
+      CUDA_VISIBLE_DEVICES: "${KIMI_GPUS:-0,1,2,3,4,5,6,7}"
+    command: >
+      sh -c "python3 -m dynamo.${DYNAMO_ENGINE:-sglang}
+      --model-path moonshotai/Kimi-K3 --served-model-name kimi-k3
+      --tp ${KIMI_TP:-8} --kv-cache-dtype fp8_e4m3 --trust-remote-code ${WORKER_EXTRA_ARGS:-}"
+
+volumes:
+  pgdata:
+  qdrant:

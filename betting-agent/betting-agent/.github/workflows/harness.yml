@@ -1,0 +1,17 @@
+name: harness
+on: [push, pull_request]
+jobs:
+  gates:
+    runs-on: ubuntu-latest
+    env:
+      LLM_MODE: mock
+      TRACE_FILE: /tmp/traces.jsonl
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -r requirements.txt
+      - name: unit tests (maths, optimiser, loops, cache, guard)
+        run: pytest -q tests
+      - name: harness gates (intent golden set, agent invariants, walk-forward backtest)
+        run: python -m harness.run_evals
